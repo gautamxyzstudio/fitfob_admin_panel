@@ -87,4 +87,36 @@ export const EndPoints = {
     `${BASE_URL}/api/club/checkins/${docId}`,
   clubOwnerTrials: (docId: string) =>
     `${BASE_URL}/api/club-owner-trials/${docId}`,
+
+  // Form Submissions
+  formSubmissions: (params?: {
+    category?: string;
+    readStatus?: string;
+    status?: string;
+    source?: string;
+    search?: string;
+    page?: number;
+    pageSize?: number;
+    sortBy?: string;
+    sortOrder?: string;
+  }) => {
+    const sp = new URLSearchParams();
+    if (params?.category && params.category !== "all") sp.append("category", params.category);
+    if (params?.readStatus && params.readStatus !== "all") sp.append("readStatus", params.readStatus);
+    if (params?.status && params.status !== "all") sp.append("status", params.status);
+    if (params?.source && params.source !== "all") sp.append("source", params.source);
+    if (params?.search) sp.append("search", params.search);
+    if (params?.page) sp.append("page", String(params.page));
+    if (params?.pageSize) sp.append("pageSize", String(params.pageSize));
+    if (params?.sortBy) sp.append("sortBy", params.sortBy);
+    if (params?.sortOrder) sp.append("sortOrder", params.sortOrder);
+    const qs = sp.toString();
+    return `${BASE_URL}/api/admin/form-submissions${qs ? `?${qs}` : ""}`;
+  },
+  formSubmissionById: (id: string | number) =>
+    `${BASE_URL}/api/admin/form-submissions/${id}`,
+  updateFormSubmissionStatus: (id: string | number) =>
+    `${BASE_URL}/api/admin/form-submissions/${id}/status`,
+  markFormSubmissionRead: (id: string | number) =>
+    `${BASE_URL}/api/admin/form-submissions/${id}/read`,
 };

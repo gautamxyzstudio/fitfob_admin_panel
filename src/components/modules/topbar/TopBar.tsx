@@ -11,6 +11,7 @@ const getPageTitle = (pathname: string): string => {
   if (pathname === "/app/club-types") return "Club Types";
   if (pathname === "/app/gemini-key") return "Gemini Key";
   if (pathname.startsWith("/app")) return "App Settings";
+  if (pathname.startsWith("/form-submissions")) return "Form Submissions";
   if (pathname.startsWith("/club-request")) return "Club Request";
   if (pathname.startsWith("/clubs")) return "Clubs";
   if (pathname.startsWith("/users")) return "Users";

@@ -33,6 +33,8 @@ import EarningsPage from "../pages/earnings/EarningsPage";
 import CheckInPage from "../pages/checkIn/CheckInPage";
 import PayoutsPage from "../pages/payouts/PayoutsPage";
 import SettingsPage from "../pages/settings/SettingsPage";
+import FormSubmissionsList from "../pages/formSubmissions/FormSubmissionsList";
+import ViewFormSubmission from "../pages/formSubmissions/ViewFormSubmission";
  
 const ProtectedRoute = () => {
   const location = useLocation();
@@ -90,6 +92,11 @@ const AppRoutes = () => {
           <Route index element={<ClubRequest />} />
           <Route path="view/:id" element={<ViewClubRequest />} />
           <Route path="edit/:id" element={<EditClubRequest />} />
+        </Route>
+
+        <Route path="/form-submissions">
+          <Route index element={<FormSubmissionsList />} />
+          <Route path="view/:id" element={<ViewFormSubmission />} />
         </Route>
 
         <Route path="/clubs">

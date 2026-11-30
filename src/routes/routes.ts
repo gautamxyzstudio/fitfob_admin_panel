@@ -16,6 +16,13 @@ export const routes = [
     route: "/club-request",
   },
   {
+    name: "Form Submissions",
+    key: "formSubmissions",
+    icon: ICONS.Doc,
+    iconFill: ICONS.Doc,
+    route: "/form-submissions",
+  },
+  {
     name: "Clubs",
     key: "clubs",
     icon: ICONS.Clubs,

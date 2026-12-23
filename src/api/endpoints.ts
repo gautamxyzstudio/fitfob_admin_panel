@@ -119,4 +119,18 @@ export const EndPoints = {
     `${BASE_URL}/api/admin/form-submissions/${id}/status`,
   markFormSubmissionRead: (id: string | number) =>
     `${BASE_URL}/api/admin/form-submissions/${id}/read`,
+
+  // Admin Payouts
+  payoutTransactions: (params?: {
+    page?: number;
+    pageSize?: number;
+    search?: string;
+  }) => {
+    const sp = new URLSearchParams();
+    if (params?.page) sp.append("page", String(params.page));
+    if (params?.pageSize) sp.append("pageSize", String(params.pageSize));
+    if (params?.search?.trim()) sp.append("search", params.search.trim());
+    const qs = sp.toString();
+    return `${BASE_URL}/api/admin/payouts/transactions${qs ? `?${qs}` : ""}`;
+  },
 };

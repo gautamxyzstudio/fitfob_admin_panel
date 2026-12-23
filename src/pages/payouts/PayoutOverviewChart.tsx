@@ -12,30 +12,55 @@ import type { MonthlyPayoutPoint } from "./payouts.types";
 
 interface PayoutOverviewChartProps {
   data: MonthlyPayoutPoint[];
-  scaleFactor?: number;
+  defaultActiveIndex?: number;
 }
 
 interface ChartPoint extends MonthlyPayoutPoint {
   visualValue: number;
 }
 
-/**
- * Maps rupee amounts onto an evenly spaced 0..3 axis matching [0, 50K, 100K, 200K]
- * so all Y-axis intervals have identical vertical spacing.
- */
-const toVisualScale = (amount: number): number => {
-  const clamped = Math.max(0, Math.min(amount, 200000));
-  if (clamped <= 50000) return clamped / 50000;
-  if (clamped <= 100000) return 1 + (clamped - 50000) / 50000;
-  return 2 + (clamped - 100000) / 100000;
+const getAxisConfig = (maxAmount: number) => {
+  if (maxAmount <= 10000) {
+    return {
+      thresholds: [0, 2000, 5000, 10000] as const,
+      labels: ["0", "2K", "5K", "10K"] as const,
+    };
+  }
+  if (maxAmount <= 50000) {
+    return {
+      thresholds: [0, 10000, 25000, 50000] as const,
+      labels: ["0", "10K", "25K", "50K"] as const,
+    };
+  }
+  if (maxAmount <= 200000) {
+    return {
+      thresholds: [0, 50000, 100000, 200000] as const,
+      labels: ["0", "50K", "100K", "200K"] as const,
+    };
+  }
+  const top = Math.ceil(maxAmount / 100000) * 100000;
+  const mid = Math.round(top * 0.5);
+  const low = Math.round(top * 0.25);
+  return {
+    thresholds: [0, low, mid, top] as const,
+    labels: [
+      "0",
+      `${Math.round(low / 1000)}K`,
+      `${Math.round(mid / 1000)}K`,
+      `${Math.round(top / 1000)}K`,
+    ] as const,
+  };
 };
 
-const formatYAxisTick = (tick: number): string => {
-  if (tick === 0) return "0";
-  if (tick === 1) return "50K";
-  if (tick === 2) return "100K";
-  if (tick === 3) return "200K";
-  return "";
+const toVisualScale = (
+  amount: number,
+  thresholds: readonly [number, number, number, number],
+): number => {
+  const [t0, t1, t2, t3] = thresholds;
+  const clamped = Math.max(0, Math.min(amount, t3));
+  if (clamped <= t1) return t1 === t0 ? 0 : (clamped - t0) / (t1 - t0);
+  if (clamped <= t2) return 1 + (clamped - t1) / (t2 - t1);
+  return 2 + (clamped - t2) / (t3 - t2);
 };
 
 const CustomPayoutTooltip: React.FC<TooltipContentProps<number, string>> = ({
@@ -61,20 +86,29 @@ const CustomPayoutTooltip: React.FC<TooltipContentProps<number, string>> = ({
 
 const PayoutOverviewChart: React.FC<PayoutOverviewChartProps> = ({
   data,
-  scaleFactor = 1,
+  defaultActiveIndex,
 }) => {
+  const axisConfig = useMemo(() => {
+    const maxVal = data.reduce((max, item) => Math.max(max, item.amount), 0);
+    return getAxisConfig(maxVal);
+  }, [data]);
+
   const chartData: ChartPoint[] = useMemo(
     () =>
-      data.map((d) => {
-        const amount = Math.round(d.amount * scaleFactor);
-        return {
-          ...d,
-          amount,
-          visualValue: toVisualScale(amount),
-        };
-      }),
-    [data, scaleFactor],
+      data.map((d) => ({
+        ...d,
+        visualValue: toVisualScale(d.amount, axisConfig.thresholds),
+      })),
+    [data, axisConfig],
   );
+
+  const resolvedDefaultIndex = useMemo(() => {
+    if (typeof defaultActiveIndex === "number") return defaultActiveIndex;
+    for (let i = chartData.length - 1; i >= 0; i--) {
+      if (chartData[i].amount > 0) return i;
+    }
+    return 5;
+  }, [chartData, defaultActiveIndex]);
 
   return (
     <div className="w-full h-[225px] sm:h-[245px] select-none">
@@ -103,7 +137,7 @@ const PayoutOverviewChart: React.FC<PayoutOverviewChartProps> = ({
           <YAxis
             domain={[0, 3]}
             ticks={[0, 1, 2, 3]}
-            tickFormatter={formatYAxisTick}
+            tickFormatter={(tick: number) => axisConfig.labels[tick] ?? ""}
             axisLine={false}
             tickLine={false}
             width={52}
@@ -111,7 +145,7 @@ const PayoutOverviewChart: React.FC<PayoutOverviewChartProps> = ({
           />
 
           <Tooltip
-            defaultIndex={5}
+            defaultIndex={resolvedDefaultIndex}
             cursor={{ stroke: "#FFFFFF", strokeWidth: 2 }}
             content={(props) => (
               <CustomPayoutTooltip

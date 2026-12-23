@@ -4,6 +4,10 @@ import CustomButton from "../../components/atoms/customButton/CustomButton";
 import EmptyScreenView from "../../components/atoms/emptyScreenView/EmptyScreenView";
 import useSnackBarStore from "../../store/snackBar.store";
 import { useVerifiedOwners } from "../../hooks/clubOwner/useClubOwner";
+import { useAdminPayoutTransactions } from "../../hooks/payouts/usePayouts";
+import { useDebounce } from "../../hooks/useDebounce";
+import type { AdminPayoutTransaction } from "../../api/payouts/payouts.types";
+import { formatLocalDate, toLocalDate } from "../../utility/dayjs";
 import { ICONS } from "../../assets/exports";
 import {
   Wallet,
@@ -14,8 +18,8 @@ import {
   Check,
   MoreVertical,
   Eye,
-  CheckCircle2,
   Download,
+  RefreshCw,
   X as CloseIcon,
 } from "lucide-react";
 import { FilterList } from "@mui/icons-material";
@@ -23,54 +27,108 @@ import { Menu, MenuItem, Popover } from "@mui/material";
 import PayoutOverviewChart from "./PayoutOverviewChart";
 import PayoutDetailModal from "./PayoutDetailModal";
 import {
-  INITIAL_PAYOUTS,
-  MONTHLY_PAYOUT_DATA,
-  type PayoutRecord,
-  type PayoutStatus,
+  formatINR,
+  formatShortINR,
+  type MonthlyPayoutPoint,
 } from "./payouts.types";
 
-const formatShortINR = (amount: number): string => {
-  if (amount >= 100000) {
-    const k = amount / 1000;
-    return `₹${Number.isInteger(k) ? k : k.toFixed(1)}K`;
-  }
-  if (amount >= 1000) {
-    const k = amount / 1000;
-    return `₹${Number.isInteger(k) ? k : k.toFixed(1)}K`;
-  }
-  return `₹${amount.toLocaleString("en-IN")}`;
-};
+const MONTH_NAMES = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+] as const;
+
+const FULL_MONTH_NAMES = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+] as const;
 
 const DATE_PRESETS = [
-  {
-    label: "01, Jan 2025 - 01, Jan 2026",
-    start: "2025-01-01",
-    end: "2026-01-01",
-  },
-  {
-    label: "01, Jan 2026 - 31, Dec 2026",
-    start: "2026-01-01",
-    end: "2026-12-31",
-  },
   {
     label: "All Time",
     start: "",
     end: "",
   },
+  {
+    label: "This Year",
+    start: `${new Date().getFullYear()}-01-01`,
+    end: `${new Date().getFullYear()}-12-31`,
+  },
+  {
+    label: "Last 30 Days",
+    start: toLocalDate().subtract(29, "day").format("YYYY-MM-DD"),
+    end: toLocalDate().format("YYYY-MM-DD"),
+  },
 ];
+
+const getStatusBadgeClasses = (status?: string) => {
+  const s = (status || "").toLowerCase();
+  if (s === "completed" || s === "settled" || s === "paid") {
+    return "bg-[#DCFCE7] text-[#15803D]";
+  }
+  if (s === "pending" || s === "processing") {
+    return "bg-[#FEF3C7] text-[#B45309]";
+  }
+  if (s === "failed" || s === "cancelled") {
+    return "bg-[#FEE2E2] text-[#E23744]";
+  }
+  return "bg-gray-100 text-gray-600";
+};
+
+const getEffectiveAmount = (tx: AdminPayoutTransaction): number => {
+  if (tx.net && tx.net > 0) return tx.net;
+  return tx.payment?.gross ?? 0;
+};
 
 const PayoutsPage: React.FC = () => {
   const { setSnackBar } = useSnackBarStore();
   const { verifiedOwners } = useVerifiedOwners();
 
-  const [payouts, setPayouts] = useState<PayoutRecord[]>(INITIAL_PAYOUTS);
+  // Server query params (1-indexed page, pageSize 20, debounced search)
+  const [page, setPage] = useState(1);
+  const pageSize = 20;
+  const [searchTerm, setSearchTerm] = useState("");
+  const debouncedSearch = useDebounce(searchTerm, 400);
+
+  const {
+    transactions,
+    pagination,
+    loading,
+    isFetching,
+    error,
+    refetch,
+  } = useAdminPayoutTransactions({
+    page,
+    pageSize,
+    search: debouncedSearch,
+  });
+
+  // Club & date range filters
   const [selectedClub, setSelectedClub] = useState<string>("All Clubs");
   const [clubDropdownAnchor, setClubDropdownAnchor] =
     useState<HTMLElement | null>(null);
 
-  const [selectedDateLabel, setSelectedDateLabel] = useState<string>(
-    "01, Jan 2025 - 01, Jan 2026",
-  );
+  const [selectedDateLabel, setSelectedDateLabel] =
+    useState<string>("All Time");
   const [dateRange, setDateRange] = useState<{ start: string; end: string }>({
     start: "",
     end: "",
@@ -79,152 +137,192 @@ const PayoutsPage: React.FC = () => {
   const [tempStartDate, setTempStartDate] = useState("");
   const [tempEndDate, setTempEndDate] = useState("");
 
-  // Table search & filter states
-  const [searchTerm, setSearchTerm] = useState("");
-  const [statusFilter, setStatusFilter] = useState<"All" | PayoutStatus>("All");
-  const [methodFilter, setMethodFilter] = useState<
-    "All" | "Bank Transfer" | "UPI"
-  >("All");
+  // Table status filters (Payout Status & Payment Status)
+  const [payoutStatusFilter, setPayoutStatusFilter] = useState<string>("All");
+  const [paymentStatusFilter, setPaymentStatusFilter] = useState<string>("All");
   const [filterAnchorEl, setFilterAnchorEl] = useState<HTMLElement | null>(
     null,
   );
-  const [tempStatus, setTempStatus] = useState<"All" | PayoutStatus>("All");
-  const [tempMethod, setTempMethod] = useState<"All" | "Bank Transfer" | "UPI">(
-    "All",
-  );
-
-  // Pagination (default 5 per page so both pages & pagination feel natural)
-  const [page, setPage] = useState(0);
-  const rowsPerPage = 5;
+  const [tempPayoutStatus, setTempPayoutStatus] = useState<string>("All");
+  const [tempPaymentStatus, setTempPaymentStatus] = useState<string>("All");
 
   // Row action menu & detail modal
   const [actionAnchorEl, setActionAnchorEl] = useState<HTMLElement | null>(
     null,
   );
-  const [actionRow, setActionRow] = useState<PayoutRecord | null>(null);
-  const [detailPayout, setDetailPayout] = useState<PayoutRecord | null>(null);
+  const [actionRow, setActionRow] = useState<AdminPayoutTransaction | null>(
+    null,
+  );
+  const [detailTransaction, setDetailTransaction] =
+    useState<AdminPayoutTransaction | null>(null);
 
-  // Build Club dropdown options combining payout clubs + verified backend clubs
+  // Build Club dropdown options combining transaction gyms + verified backend clubs
   const clubOptions = useMemo(() => {
     const set = new Set<string>();
-    payouts.forEach((p) => set.add(p.club));
+    transactions.forEach((tx) => {
+      if (tx.gym?.name) set.add(tx.gym.name);
+    });
     (verifiedOwners || []).forEach((owner) => {
       if (owner.clubName) set.add(owner.clubName);
     });
     return ["All Clubs", ...Array.from(set)];
-  }, [payouts, verifiedOwners]);
+  }, [transactions, verifiedOwners]);
 
-  // Filtered rows for table
-  const filteredPayouts = useMemo(() => {
-    return payouts.filter((item) => {
-      if (selectedClub !== "All Clubs" && item.club !== selectedClub) {
+  // Apply local club / date / status filters on top of server results
+  const filteredTransactions = useMemo(() => {
+    return transactions.filter((tx) => {
+      if (selectedClub !== "All Clubs" && tx.gym?.name !== selectedClub) {
         return false;
       }
 
-      if (statusFilter !== "All" && item.status !== statusFilter) {
+      if (
+        payoutStatusFilter !== "All" &&
+        (tx.payout?.status || "").toLowerCase() !==
+          payoutStatusFilter.toLowerCase()
+      ) {
         return false;
       }
 
-      if (methodFilter !== "All" && item.methodType !== methodFilter) {
+      if (
+        paymentStatusFilter !== "All" &&
+        (tx.payment?.status || "").toLowerCase() !==
+          paymentStatusFilter.toLowerCase()
+      ) {
         return false;
       }
 
-      if (dateRange.start && item.isoDate < dateRange.start) {
-        return false;
-      }
-      if (dateRange.end && item.isoDate > dateRange.end) {
-        return false;
-      }
-
-      if (searchTerm.trim()) {
-        const q = searchTerm.toLowerCase().trim();
-        const matches =
-          item.payoutId.toLowerCase().includes(q) ||
-          item.club.toLowerCase().includes(q) ||
-          item.paymentMethod.toLowerCase().includes(q) ||
-          item.status.toLowerCase().includes(q);
-        if (!matches) return false;
+      if ((dateRange.start || dateRange.end) && tx.capturedAt) {
+        const txDate = toLocalDate(tx.capturedAt);
+        if (!txDate.isValid()) return false;
+        if (dateRange.start) {
+          const start = toLocalDate(dateRange.start).startOf("day");
+          if (txDate.isBefore(start)) return false;
+        }
+        if (dateRange.end) {
+          const end = toLocalDate(dateRange.end).endOf("day");
+          if (txDate.isAfter(end)) return false;
+        }
       }
 
       return true;
     });
   }, [
-    payouts,
+    transactions,
     selectedClub,
-    statusFilter,
-    methodFilter,
+    payoutStatusFilter,
+    paymentStatusFilter,
     dateRange,
-    searchTerm,
   ]);
 
-  // KPI calculations (exact ₹150K, ₹50K, ₹5K on initial All Clubs state)
+  // KPI metrics calculated from live transactions
   const kpiStats = useMemo(() => {
-    const scopeList =
+    const scope =
       selectedClub === "All Clubs"
-        ? payouts
-        : payouts.filter((p) => p.club === selectedClub);
+        ? transactions
+        : transactions.filter((tx) => tx.gym?.name === selectedClub);
 
-    const total = scopeList.reduce((acc, p) => acc + p.amount, 0);
-    const completed = scopeList
-      .filter((p) => p.status === "Completed")
-      .reduce((acc, p) => acc + p.amount, 0);
-    const lastPayout =
-      scopeList.length > 0 ? scopeList[scopeList.length - 1].amount : 0;
+    const totalAmount = scope.reduce(
+      (sum, tx) => sum + getEffectiveAmount(tx),
+      0,
+    );
 
-    // Show exact design defaults when unmodified on All Clubs, or dynamic on filter/update
-    const isInitialUnmodified =
-      selectedClub === "All Clubs" && total === 150000 && completed === 103000;
+    const settledTransactions = scope.filter((tx) => {
+      const st = (tx.payout?.status || "").toLowerCase();
+      return st === "completed" || st === "settled" || st === "paid";
+    });
+
+    const completedAmount = settledTransactions.reduce(
+      (sum, tx) =>
+        sum +
+        (tx.payout?.settled && tx.payout.settled > 0
+          ? tx.payout.settled
+          : getEffectiveAmount(tx)),
+      0,
+    );
+
+    const latestTx = scope.length > 0 ? scope[0] : null;
+    const lastAmount = latestTx ? getEffectiveAmount(latestTx) : 0;
 
     return {
-      totalPayouts: isInitialUnmodified ? "₹150K" : formatShortINR(total),
-      completedAmount: isInitialUnmodified ? "₹50K" : formatShortINR(completed),
-      lastPayoutAmount: isInitialUnmodified ? "₹5K" : formatShortINR(lastPayout),
+      totalPayouts: formatShortINR(totalAmount),
+      totalCount: pagination.total || scope.length,
+      completedAmount: formatShortINR(completedAmount),
+      settledCount: settledTransactions.length,
+      lastPayoutAmount: formatShortINR(lastAmount),
+      lastGymName: latestTx?.gym?.name || "No payouts",
     };
-  }, [payouts, selectedClub]);
+  }, [transactions, selectedClub, pagination.total]);
 
-  const chartScaleFactor = useMemo(() => {
-    if (selectedClub === "All Clubs") return 1;
-    const clubIdx = clubOptions.indexOf(selectedClub);
-    return Math.max(0.35, 1 - (clubIdx % 4) * 0.16);
-  }, [selectedClub, clubOptions]);
+  // Monthly chart series aggregated from capturedAt timestamps
+  const monthlyChartData: MonthlyPayoutPoint[] = useMemo(() => {
+    const scope = filteredTransactions;
+    const latestYear =
+      scope.length > 0 && scope[0].capturedAt
+        ? toLocalDate(scope[0].capturedAt).year()
+        : new Date().getFullYear();
 
-  const totalPages = Math.max(1, Math.ceil(filteredPayouts.length / rowsPerPage));
-  const paginatedRows = useMemo(() => {
-    return filteredPayouts.slice(
-      page * rowsPerPage,
-      page * rowsPerPage + rowsPerPage,
-    );
-  }, [filteredPayouts, page, rowsPerPage]);
+    const buckets = new Array(12).fill(0);
+    const years = new Array<number>(12).fill(latestYear);
+
+    scope.forEach((tx) => {
+      if (!tx.capturedAt) return;
+      const d = toLocalDate(tx.capturedAt);
+      if (!d.isValid()) return;
+      const mIdx = d.month();
+      buckets[mIdx] += getEffectiveAmount(tx);
+      years[mIdx] = d.year();
+    });
+
+    return MONTH_NAMES.map((month, idx) => ({
+      month,
+      fullLabel: `${FULL_MONTH_NAMES[idx]} ${years[idx]}`,
+      amount: buckets[idx],
+    }));
+  }, [filteredTransactions]);
 
   const activeFilterCount =
-    (statusFilter !== "All" ? 1 : 0) + (methodFilter !== "All" ? 1 : 0);
+    (payoutStatusFilter !== "All" ? 1 : 0) +
+    (paymentStatusFilter !== "All" ? 1 : 0);
 
   const handleExportCSV = () => {
-    if (filteredPayouts.length === 0) {
-      setSnackBar("No payout records to export", "warning");
+    if (filteredTransactions.length === 0) {
+      setSnackBar("No payout transactions to export", "warning");
       return;
     }
 
     const headers = [
-      "Payout ID",
-      "Date",
-      "Club",
-      "Amount (INR)",
-      "No. of Transactions",
-      "Payment Method",
-      "Status",
+      "Transaction ID",
+      "Membership ID",
+      "Captured At",
+      "Client Name",
+      "Client Email",
+      "Club Name",
+      "Gross Amount",
+      "Currency",
+      "Commission",
+      "Net Payout",
+      "Payment Status",
+      "Payout Status",
+      "Transfer ID",
     ];
+
     const csvRows = [
       headers.join(","),
-      ...filteredPayouts.map((row) =>
+      ...filteredTransactions.map((tx) =>
         [
-          row.payoutId,
-          row.date,
-          `"${row.club}"`,
-          row.amount,
-          row.transactionCount,
-          `"${row.paymentMethod}"`,
-          row.status,
+          tx.id,
+          tx.membershipId,
+          tx.capturedAt ? formatLocalDate(tx.capturedAt, "YYYY-MM-DD HH:mm") : "",
+          `"${tx.client?.name || ""}"`,
+          `"${tx.client?.email || ""}"`,
+          `"${tx.gym?.name || ""}"`,
+          tx.payment?.gross ?? 0,
+          tx.payment?.currency || "INR",
+          tx.commission ?? 0,
+          tx.net ?? 0,
+          tx.payment?.status || "",
+          tx.payout?.status || "",
+          tx.payout?.transferId || "",
         ].join(","),
       ),
     ];
@@ -235,97 +333,105 @@ const PayoutsPage: React.FC = () => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `fitfob-payouts-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `fitfob-payout-transactions-${new Date()
+      .toISOString()
+      .slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
 
     setSnackBar(
-      `Exported ${filteredPayouts.length} payout record(s) to CSV`,
+      `Exported ${filteredTransactions.length} transaction(s) to CSV`,
       "success",
     );
   };
 
-  const handleMarkCompleted = (id: string) => {
-    setPayouts((prev) =>
-      prev.map((item) =>
-        item.id === id
-          ? {
-              ...item,
-              status: "Completed",
-              utrNumber: `UTR${Math.floor(1000000000 + Math.random() * 9000000000)}`,
-            }
-          : item,
-      ),
-    );
-    setSnackBar("Payout marked as Completed", "success");
-  };
-
-  const handleDownloadReceipt = (payout: PayoutRecord) => {
+  const handleDownloadReceipt = (tx: AdminPayoutTransaction) => {
+    const currency = tx.payment?.currency || "INR";
     const content = [
-      "FITFOB PARTNER PAYOUT RECEIPT",
-      "====================================",
-      `Payout ID       : ${payout.payoutId}`,
-      `Date            : ${payout.date}`,
-      `Club            : ${payout.club}`,
-      `Account Holder  : ${payout.accountHolder || payout.club}`,
-      `Payment Method  : ${payout.paymentMethod}`,
-      `Transactions    : ${payout.transactionCount}`,
-      `Net Amount      : INR ${payout.amount.toLocaleString("en-IN")}`,
-      `Status          : ${payout.status}`,
-      `UTR / Reference : ${payout.utrNumber || "-"}`,
+      "FITFOB ADMIN PAYOUT TRANSACTION SUMMARY",
+      "==========================================",
+      `Transaction ID  : ${tx.id}`,
+      `Membership ID   : ${tx.membershipId}`,
+      `Captured At     : ${tx.capturedAt ? formatLocalDate(tx.capturedAt, "DD MMM YYYY, hh:mm A") : "-"}`,
+      `Client          : ${tx.client?.name || "-"} (${tx.client?.email || "-"})`,
+      `Gym             : ${tx.gym?.name || "-"} (${tx.gym?.id || "-"})`,
+      `Payment Status  : ${tx.payment?.status || "-"}`,
+      `Gross Amount    : ${formatINR(tx.payment?.gross ?? 0, currency)}`,
+      `Commission      : ${formatINR(tx.commission ?? 0, currency)}`,
+      `Net Payout      : ${formatINR(tx.net ?? 0, currency)}`,
+      `Payout Status   : ${tx.payout?.status || "-"}`,
+      `Settled         : ${formatINR(tx.payout?.settled ?? 0, currency)}`,
+      `Pending         : ${formatINR(tx.payout?.pending ?? 0, currency)}`,
+      `Transfer ID     : ${tx.payout?.transferId || "-"}`,
+      `Invoices        : ${(tx.invoices || []).map((i) => `${i.number} (${i.status})`).join(", ") || "None"}`,
     ].join("\n");
 
     const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `${payout.payoutId}-receipt.txt`;
+    a.download = `${tx.membershipId || tx.id}-summary.txt`;
     a.click();
     URL.revokeObjectURL(url);
-    setSnackBar(`Receipt downloaded for ${payout.payoutId}`, "success");
+    setSnackBar(`Summary downloaded for ${tx.membershipId}`, "success");
   };
 
-  const getStatusBadgeClasses = (status: PayoutStatus) => {
-    switch (status) {
-      case "Completed":
-        return "bg-[#DCFCE7] text-[#15803D]";
-      case "Pending":
-        return "bg-[#FEF3C7] text-[#B45309]";
-      case "Failed":
-        return "bg-[#FEE2E2] text-[#E23744]";
-    }
+  const resetAllFilters = () => {
+    setSearchTerm("");
+    setPayoutStatusFilter("All");
+    setPaymentStatusFilter("All");
+    setSelectedClub("All Clubs");
+    setDateRange({ start: "", end: "" });
+    setSelectedDateLabel("All Time");
+    setPage(1);
   };
 
   const summaryCards = [
     {
       title: "Total Payouts",
       value: kpiStats.totalPayouts,
-      change: "+15%",
-      period: "Last Month",
+      badge: `${kpiStats.totalCount} txns`,
+      period: "Total Volume",
       icon: Wallet,
     },
     {
       title: "Completed Amount",
       value: kpiStats.completedAmount,
-      change: "+15%",
-      period: "Last Month",
+      badge: `${kpiStats.settledCount} settled`,
+      period: "Transferred",
       icon: CreditCard,
     },
     {
       title: "Last Payout Amount",
       value: kpiStats.lastPayoutAmount,
-      change: "+15%",
-      period: "Last Month",
+      badge: "Latest",
+      period: kpiStats.lastGymName,
       icon: WalletCards,
     },
   ];
 
+  const totalPages = Math.max(1, pagination.pageCount || 1);
+
   return (
     <div className="w-full flex flex-col gap-y-5 pb-6">
       {/* Section Title */}
-      <h1 className="text-lg font-bold text-[#1C1C1C] tracking-tight">
-        Payouts
-      </h1>
+      <div className="flex items-center justify-between gap-2">
+        <h1 className="text-lg font-bold text-[#1C1C1C] tracking-tight">
+          Payouts
+        </h1>
+        <button
+          type="button"
+          onClick={() => refetch()}
+          disabled={isFetching}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E5E7EB] bg-white hover:bg-gray-50 text-xs font-medium text-[#4B5563] transition cursor-pointer disabled:opacity-60"
+          title="Refresh payout transactions"
+        >
+          <RefreshCw
+            className={`w-3.5 h-3.5 ${isFetching ? "animate-spin text-primary" : ""}`}
+          />
+          <span>{isFetching ? "Refreshing..." : "Refresh"}</span>
+        </button>
+      </div>
 
       {/* 1. Top KPI Summary Cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -346,15 +452,19 @@ const PayoutsPage: React.FC = () => {
               </span>
 
               <div className="mt-4 flex items-end justify-between gap-2">
-                <span className="text-3xl sm:text-[34px] font-extrabold text-[#1C1C1C] leading-none tracking-tight">
-                  {card.value}
-                </span>
-
-                <div className="flex flex-col items-center gap-y-1">
-                  <span className="px-3.5 py-0.5 rounded-full bg-[#DCFCE7] text-[#15803D] text-xs font-semibold">
-                    {card.change}
+                {loading ? (
+                  <div className="h-9 w-24 bg-gray-200/80 animate-pulse rounded-lg" />
+                ) : (
+                  <span className="text-3xl sm:text-[34px] font-extrabold text-[#1C1C1C] leading-none tracking-tight">
+                    {card.value}
                   </span>
-                  <span className="text-[11px] font-medium text-[#787571]">
+                )}
+
+                <div className="flex flex-col items-end gap-y-1 max-w-[130px]">
+                  <span className="px-3 py-0.5 rounded-full bg-[#DCFCE7] text-[#15803D] text-xs font-semibold whitespace-nowrap">
+                    {card.badge}
+                  </span>
+                  <span className="text-[11px] font-medium text-[#787571] truncate max-w-full">
                     {card.period}
                   </span>
                 </div>
@@ -403,7 +513,6 @@ const PayoutsPage: React.FC = () => {
                   key={club}
                   onClick={() => {
                     setSelectedClub(club);
-                    setPage(0);
                     setClubDropdownAnchor(null);
                   }}
                   sx={{
@@ -467,10 +576,9 @@ const PayoutsPage: React.FC = () => {
                       onClick={() => {
                         setSelectedDateLabel(preset.label);
                         setDateRange({
-                          start: "",
-                          end: "",
+                          start: preset.start,
+                          end: preset.end,
                         });
-                        setPage(0);
                         setDateAnchorEl(null);
                       }}
                       className={`text-left px-3 py-2 rounded-lg text-xs font-medium border transition cursor-pointer ${
@@ -486,7 +594,7 @@ const PayoutsPage: React.FC = () => {
 
                 <div className="border-t border-gray-100 pt-2.5 flex flex-col gap-2">
                   <span className="text-[11px] font-semibold text-gray-500 uppercase">
-                    Filter Table by Exact Dates
+                    Custom Date Range
                   </span>
                   <div className="grid grid-cols-2 gap-2">
                     <input
@@ -507,8 +615,7 @@ const PayoutsPage: React.FC = () => {
                       type="button"
                       onClick={() => {
                         setDateRange({ start: "", end: "" });
-                        setSelectedDateLabel("01, Jan 2025 - 01, Jan 2026");
-                        setPage(0);
+                        setSelectedDateLabel("All Time");
                         setDateAnchorEl(null);
                       }}
                       className="px-3 py-1.5 text-xs text-gray-600 hover:bg-gray-100 rounded-lg font-medium cursor-pointer"
@@ -526,7 +633,6 @@ const PayoutsPage: React.FC = () => {
                           setSelectedDateLabel(
                             `${tempStartDate || "Start"} - ${tempEndDate || "Now"}`,
                           );
-                          setPage(0);
                         }
                         setDateAnchorEl(null);
                       }}
@@ -552,19 +658,23 @@ const PayoutsPage: React.FC = () => {
         </div>
 
         {/* Smooth Area Chart */}
-        <PayoutOverviewChart
-          data={MONTHLY_PAYOUT_DATA}
-          scaleFactor={chartScaleFactor}
-        />
+        <PayoutOverviewChart data={monthlyChartData} />
       </CustomBox>
 
       {/* 3. All Payouts Table Card */}
       <CustomBox customClasses="p-5 sm:p-6 shadow-xs flex flex-col gap-y-4">
         {/* Table Header Controls */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <h2 className="text-base sm:text-lg font-semibold text-[#1C1C1C]">
-            All Payouts
-          </h2>
+          <div className="flex items-center gap-2.5">
+            <h2 className="text-base sm:text-lg font-semibold text-[#1C1C1C]">
+              All Payouts
+            </h2>
+            {pagination.total > 0 && (
+              <span className="text-xs font-medium text-[#787571] bg-[#F2F2F2] px-2.5 py-0.5 rounded-full">
+                {pagination.total} total
+              </span>
+            )}
+          </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
             {/* Search Transaction Input */}
@@ -574,16 +684,30 @@ const PayoutsPage: React.FC = () => {
                 value={searchTerm}
                 onChange={(e) => {
                   setSearchTerm(e.target.value);
-                  setPage(0);
+                  setPage(1);
                 }}
                 placeholder="Search Transaction"
                 className="w-full bg-transparent text-xs sm:text-sm text-[#1C1C1C] placeholder:text-[#787571] focus:outline-none pr-6"
               />
-              <img
-                src={ICONS.Search}
-                alt="search"
-                className="w-4.5 h-4.5 opacity-60 pointer-events-none shrink-0"
-              />
+              {searchTerm ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchTerm("");
+                    setPage(1);
+                  }}
+                  className="text-gray-400 hover:text-gray-700 cursor-pointer"
+                  aria-label="Clear search"
+                >
+                  <CloseIcon className="w-4 h-4" />
+                </button>
+              ) : (
+                <img
+                  src={ICONS.Search}
+                  alt="search"
+                  className="w-4.5 h-4.5 opacity-60 pointer-events-none shrink-0"
+                />
+              )}
             </div>
 
             {/* Filter Button */}
@@ -602,8 +726,8 @@ const PayoutsPage: React.FC = () => {
                   />
                 }
                 onClick={(e) => {
-                  setTempStatus(statusFilter);
-                  setTempMethod(methodFilter);
+                  setTempPayoutStatus(payoutStatusFilter);
+                  setTempPaymentStatus(paymentStatusFilter);
                   setFilterAnchorEl(e.currentTarget);
                 }}
                 customStyles={`border border-[#E5E7EB]! shadow-none! rounded-xl! py-2! px-3.5! text-xs! sm:text-sm! font-medium! ${
@@ -617,9 +741,8 @@ const PayoutsPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => {
-                    setStatusFilter("All");
-                    setMethodFilter("All");
-                    setPage(0);
+                    setPayoutStatusFilter("All");
+                    setPaymentStatusFilter("All");
                   }}
                   title="Clear filters"
                   className="p-2 rounded-xl text-gray-400 hover:text-primary hover:bg-red-50 border border-gray-200 transition cursor-pointer"
@@ -654,20 +777,20 @@ const PayoutsPage: React.FC = () => {
                   Filter Payouts
                 </div>
 
-                {/* Status Filter */}
+                {/* Payout Status Filter */}
                 <div className="flex flex-col gap-1.5">
                   <label className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider">
-                    Status
+                    Payout Status
                   </label>
                   <div className="grid grid-cols-2 gap-1.5">
-                    {(["All", "Completed", "Pending", "Failed"] as const).map(
+                    {(["All", "pending", "completed", "failed"] as const).map(
                       (st) => (
                         <button
                           key={st}
                           type="button"
-                          onClick={() => setTempStatus(st)}
-                          className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border text-left transition cursor-pointer ${
-                            tempStatus === st
+                          onClick={() => setTempPayoutStatus(st)}
+                          className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border text-left capitalize transition cursor-pointer ${
+                            tempPayoutStatus === st
                               ? "bg-red-50 text-primary border-primary font-semibold"
                               : "bg-gray-50 text-gray-700 border-gray-200 hover:bg-gray-100"
                           }`}
@@ -679,26 +802,28 @@ const PayoutsPage: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Method Filter */}
+                {/* Payment Status Filter */}
                 <div className="flex flex-col gap-1.5">
                   <label className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider">
-                    Payment Method
+                    Payment Status
                   </label>
                   <div className="flex flex-wrap gap-1.5">
-                    {(["All", "Bank Transfer", "UPI"] as const).map((m) => (
-                      <button
-                        key={m}
-                        type="button"
-                        onClick={() => setTempMethod(m)}
-                        className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border transition cursor-pointer ${
-                          tempMethod === m
-                            ? "bg-red-50 text-primary border-primary font-semibold"
-                            : "bg-gray-50 text-gray-700 border-gray-200 hover:bg-gray-100"
-                        }`}
-                      >
-                        {m}
-                      </button>
-                    ))}
+                    {(["All", "paid", "pending", "failed"] as const).map(
+                      (ps) => (
+                        <button
+                          key={ps}
+                          type="button"
+                          onClick={() => setTempPaymentStatus(ps)}
+                          className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border capitalize transition cursor-pointer ${
+                            tempPaymentStatus === ps
+                              ? "bg-red-50 text-primary border-primary font-semibold"
+                              : "bg-gray-50 text-gray-700 border-gray-200 hover:bg-gray-100"
+                          }`}
+                        >
+                          {ps}
+                        </button>
+                      ),
+                    )}
                   </div>
                 </div>
 
@@ -707,11 +832,10 @@ const PayoutsPage: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => {
-                      setTempStatus("All");
-                      setTempMethod("All");
-                      setStatusFilter("All");
-                      setMethodFilter("All");
-                      setPage(0);
+                      setTempPayoutStatus("All");
+                      setTempPaymentStatus("All");
+                      setPayoutStatusFilter("All");
+                      setPaymentStatusFilter("All");
                       setFilterAnchorEl(null);
                     }}
                     className="px-3 py-1.5 rounded-lg border border-gray-200 text-gray-600 hover:bg-gray-50 text-xs font-semibold cursor-pointer"
@@ -721,9 +845,8 @@ const PayoutsPage: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => {
-                      setStatusFilter(tempStatus);
-                      setMethodFilter(tempMethod);
-                      setPage(0);
+                      setPayoutStatusFilter(tempPayoutStatus);
+                      setPaymentStatusFilter(tempPaymentStatus);
                       setFilterAnchorEl(null);
                     }}
                     className="px-4 py-1.5 rounded-lg bg-primary hover:bg-[#c82333] text-white text-xs font-semibold cursor-pointer"
@@ -736,95 +859,184 @@ const PayoutsPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Table Content */}
-        {filteredPayouts.length === 0 ? (
+        {/* Loading / Error / Empty / Table */}
+        {loading ? (
+          <div className="w-full overflow-x-auto">
+            <table className="w-full text-left border-collapse min-w-[780px]">
+              <thead>
+                <tr className="bg-[#F2F2F2] text-[#6B7280] text-xs sm:text-sm font-medium">
+                  <th className="py-3 px-4 rounded-l-xl font-medium">
+                    Membership ID
+                  </th>
+                  <th className="py-3 px-4 font-medium">Date</th>
+                  <th className="py-3 px-4 font-medium">Club</th>
+                  <th className="py-3 px-4 font-medium">Client</th>
+                  <th className="py-3 px-4 font-medium">Gross / Net</th>
+                  <th className="py-3 px-4 font-medium">Payment</th>
+                  <th className="py-3 px-4 font-medium">Payout Status</th>
+                  <th className="py-3 px-4 rounded-r-xl text-right font-medium">
+                    Action
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E5E7EB]/70">
+                {Array.from({ length: 5 }).map((_, idx) => (
+                  <tr key={idx} className="animate-pulse">
+                    <td className="py-4 px-4">
+                      <div className="h-4 w-36 bg-gray-200 rounded" />
+                    </td>
+                    <td className="py-4 px-4">
+                      <div className="h-4 w-20 bg-gray-200 rounded" />
+                    </td>
+                    <td className="py-4 px-4">
+                      <div className="h-4 w-28 bg-gray-200 rounded" />
+                    </td>
+                    <td className="py-4 px-4">
+                      <div className="h-4 w-28 bg-gray-200 rounded" />
+                    </td>
+                    <td className="py-4 px-4">
+                      <div className="h-4 w-16 bg-gray-200 rounded" />
+                    </td>
+                    <td className="py-4 px-4">
+                      <div className="h-5 w-14 bg-gray-200 rounded-full" />
+                    </td>
+                    <td className="py-4 px-4">
+                      <div className="h-5 w-16 bg-gray-200 rounded-full" />
+                    </td>
+                    <td className="py-4 px-4 text-right">
+                      <div className="h-8 w-8 bg-gray-200 rounded-lg inline-block" />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : error ? (
+          <EmptyScreenView
+            error={{ message: error, statusCode: 500 }}
+            retryHandler={() => refetch()}
+          />
+        ) : filteredTransactions.length === 0 ? (
           <EmptyScreenView
             isDataEmpty={true}
             emptyViewTitle="No Payouts Found"
             emptyViewSubTitle="No payout transactions match your current search or filter criteria."
-            actionButtonLabel="Reset Filters"
-            actionButtonHandler={() => {
-              setSearchTerm("");
-              setStatusFilter("All");
-              setMethodFilter("All");
-              setSelectedClub("All Clubs");
-              setDateRange({ start: "", end: "" });
-              setSelectedDateLabel("01, Jan 2025 - 01, Jan 2026");
-              setPage(0);
-            }}
+            actionButtonLabel={
+              searchTerm ||
+              activeFilterCount > 0 ||
+              selectedClub !== "All Clubs" ||
+              dateRange.start ||
+              dateRange.end
+                ? "Reset Filters"
+                : undefined
+            }
+            actionButtonHandler={resetAllFilters}
           />
         ) : (
           <>
             <div className="w-full overflow-x-auto">
-              <table className="w-full text-left border-collapse min-w-[780px]">
+              <table className="w-full text-left border-collapse min-w-[820px]">
                 <thead>
                   <tr className="bg-[#F2F2F2] text-[#6B7280] text-xs sm:text-sm font-medium">
                     <th className="py-3 px-4 rounded-l-xl font-medium">
-                      Payout Id
+                      Membership ID
                     </th>
                     <th className="py-3 px-4 font-medium">Date</th>
                     <th className="py-3 px-4 font-medium">Club</th>
-                    <th className="py-3 px-4 font-medium">Amount</th>
-                    <th className="py-3 px-4 font-medium">
-                      No. of transaction
-                    </th>
-                    <th className="py-3 px-4 font-medium">Payment Method</th>
-                    <th className="py-3 px-4 font-medium">Status</th>
+                    <th className="py-3 px-4 font-medium">Client</th>
+                    <th className="py-3 px-4 font-medium">Gross / Net</th>
+                    <th className="py-3 px-4 font-medium">Payment</th>
+                    <th className="py-3 px-4 font-medium">Payout Status</th>
                     <th className="py-3 px-4 rounded-r-xl text-right font-medium">
                       Action
                     </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E5E7EB]/70 text-xs sm:text-sm text-[#1C1C1C]">
-                  {paginatedRows.map((row) => (
-                    <tr
-                      key={row.id}
-                      onClick={() => setDetailPayout(row)}
-                      className="hover:bg-gray-50/80 transition-colors cursor-pointer"
-                    >
-                      <td className="py-4 px-4 font-medium text-[#1C1C1C]">
-                        {row.payoutId}
-                      </td>
-                      <td className="py-4 px-4 text-[#4B5563]">{row.date}</td>
-                      <td className="py-4 px-4 font-medium text-[#1C1C1C]">
-                        {row.club}
-                      </td>
-                      <td className="py-4 px-4 font-semibold text-[#1C1C1C]">
-                        {row.amountDisplay}
-                      </td>
-                      <td className="py-4 px-4 text-[#4B5563]">
-                        {row.transactionCount}
-                      </td>
-                      <td className="py-4 px-4 text-[#4B5563]">
-                        {row.paymentMethod}
-                      </td>
-                      <td className="py-4 px-4">
-                        <span
-                          className={`inline-flex items-center px-3.5 py-1 rounded-full text-xs font-medium ${getStatusBadgeClasses(
-                            row.status,
-                          )}`}
-                        >
-                          {row.status}
-                        </span>
-                      </td>
-                      <td
-                        className="py-4 px-4 text-right"
-                        onClick={(e) => e.stopPropagation()}
+                  {filteredTransactions.map((tx) => {
+                    const currency = tx.payment?.currency || "INR";
+                    const gross = tx.payment?.gross ?? 0;
+                    const payoutStatus = tx.payout?.status || "pending";
+                    const paymentStatus = tx.payment?.status || "paid";
+
+                    return (
+                      <tr
+                        key={tx.id}
+                        onClick={() => setDetailTransaction(tx)}
+                        className="hover:bg-gray-50/80 transition-colors cursor-pointer"
                       >
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            setActionAnchorEl(e.currentTarget);
-                            setActionRow(row);
-                          }}
-                          className="w-8 h-8 rounded-lg bg-[#F5F5F5] hover:bg-gray-200 inline-flex items-center justify-center text-[#6B7280] transition cursor-pointer"
-                          title="Actions"
+                        <td className="py-4 px-4">
+                          <div className="font-medium text-[#1C1C1C]">
+                            {tx.membershipId}
+                          </div>
+                          <div className="text-[11px] text-[#787571]">
+                            {tx.invoices?.length || 0} invoice(s)
+                          </div>
+                        </td>
+                        <td className="py-4 px-4 text-[#4B5563]">
+                          {tx.capturedAt
+                            ? formatLocalDate(tx.capturedAt, "DD/MM/YYYY")
+                            : "-"}
+                        </td>
+                        <td className="py-4 px-4 font-medium text-[#1C1C1C]">
+                          {tx.gym?.name || "-"}
+                        </td>
+                        <td className="py-4 px-4">
+                          <div className="font-medium text-[#1C1C1C]">
+                            {tx.client?.name || "-"}
+                          </div>
+                          {tx.client?.email && (
+                            <div className="text-[11px] text-[#787571]">
+                              {tx.client.email}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-4 px-4">
+                          <div className="font-semibold text-[#1C1C1C]">
+                            {formatINR(gross, currency)}
+                          </div>
+                          <div className="text-[11px] text-[#787571]">
+                            Net: {formatINR(tx.net ?? 0, currency)} · Comm:{" "}
+                            {formatINR(tx.commission ?? 0, currency)}
+                          </div>
+                        </td>
+                        <td className="py-4 px-4">
+                          <span
+                            className={`inline-flex items-center px-3 py-0.5 rounded-full text-xs font-medium capitalize ${getStatusBadgeClasses(
+                              paymentStatus,
+                            )}`}
+                          >
+                            {paymentStatus}
+                          </span>
+                        </td>
+                        <td className="py-4 px-4">
+                          <span
+                            className={`inline-flex items-center px-3.5 py-1 rounded-full text-xs font-medium capitalize ${getStatusBadgeClasses(
+                              payoutStatus,
+                            )}`}
+                          >
+                            {payoutStatus}
+                          </span>
+                        </td>
+                        <td
+                          className="py-4 px-4 text-right"
+                          onClick={(e) => e.stopPropagation()}
                         >
-                          <MoreVertical className="w-4 h-4" />
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              setActionAnchorEl(e.currentTarget);
+                              setActionRow(tx);
+                            }}
+                            className="w-8 h-8 rounded-lg bg-[#F5F5F5] hover:bg-gray-200 inline-flex items-center justify-center text-[#6B7280] transition cursor-pointer"
+                            title="Actions"
+                          >
+                            <MoreVertical className="w-4 h-4" />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -851,7 +1063,7 @@ const PayoutsPage: React.FC = () => {
             >
               <MenuItem
                 onClick={() => {
-                  if (actionRow) setDetailPayout(actionRow);
+                  if (actionRow) setDetailTransaction(actionRow);
                   setActionAnchorEl(null);
                 }}
                 sx={{ fontSize: "13px", gap: 1.5 }}
@@ -859,19 +1071,6 @@ const PayoutsPage: React.FC = () => {
                 <Eye className="w-4 h-4 text-gray-500" />
                 <span>View Details</span>
               </MenuItem>
-
-              {actionRow?.status === "Pending" && (
-                <MenuItem
-                  onClick={() => {
-                    if (actionRow) handleMarkCompleted(actionRow.id);
-                    setActionAnchorEl(null);
-                  }}
-                  sx={{ fontSize: "13px", gap: 1.5, color: "#15803D" }}
-                >
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>Mark Completed</span>
-                </MenuItem>
-              )}
 
               <MenuItem
                 onClick={() => {
@@ -881,31 +1080,31 @@ const PayoutsPage: React.FC = () => {
                 sx={{ fontSize: "13px", gap: 1.5 }}
               >
                 <Download className="w-4 h-4 text-gray-500" />
-                <span>Download Receipt</span>
+                <span>Download Summary</span>
               </MenuItem>
             </Menu>
 
             {/* Pagination Footer */}
             <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2">
               <span className="text-xs sm:text-sm text-[#787571]">
-                Page {page + 1} of {totalPages}
+                Page {pagination.page} of {totalPages} ({pagination.total} total)
               </span>
 
               <div className="flex items-center gap-2.5">
                 <CustomButton
-                  buttonStyle={page === 0 ? "disabled" : "outlined"}
+                  buttonStyle={page <= 1 ? "disabled" : "outlined"}
                   label="Previous"
-                  disabled={page === 0}
+                  disabled={page <= 1}
                   customStyles="font-medium! text-xs! sm:text-sm! px-4! py-2! rounded-lg!"
-                  onClick={() => setPage((prev) => Math.max(prev - 1, 0))}
+                  onClick={() => setPage((prev) => Math.max(prev - 1, 1))}
                 />
                 <CustomButton
-                  buttonStyle={page >= totalPages - 1 ? "disabled" : "outlined"}
+                  buttonStyle={page >= totalPages ? "disabled" : "outlined"}
                   label="Next"
-                  disabled={page >= totalPages - 1}
+                  disabled={page >= totalPages}
                   customStyles="font-medium! text-xs! sm:text-sm! px-5! py-2! rounded-lg!"
                   onClick={() =>
-                    setPage((prev) => Math.min(prev + 1, totalPages - 1))
+                    setPage((prev) => Math.min(prev + 1, totalPages))
                   }
                 />
               </div>
@@ -914,11 +1113,10 @@ const PayoutsPage: React.FC = () => {
         )}
       </CustomBox>
 
-      {/* Payout Detail Modal */}
+      {/* Payout Transaction Detail Modal */}
       <PayoutDetailModal
-        payout={detailPayout}
-        onClose={() => setDetailPayout(null)}
-        onMarkCompleted={handleMarkCompleted}
+        transaction={detailTransaction}
+        onClose={() => setDetailTransaction(null)}
         onDownloadReceipt={handleDownloadReceipt}
       />
     </div>

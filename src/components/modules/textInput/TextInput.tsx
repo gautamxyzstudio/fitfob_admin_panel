@@ -2,9 +2,18 @@
 import { FormHelperText } from "@mui/material";
 import TextField, { type TextFieldProps } from "@mui/material/TextField";
 import type React from "react";
-import { Controller, type Control } from "react-hook-form";
+import {
+  Controller,
+  type Control,
+  type FieldValues,
+  type Path,
+  type RegisterOptions,
+} from "react-hook-form";
 
-type ITextInputProps = Omit<TextFieldProps, "onChange"> & {
+type ITextInputProps<TFieldValues extends FieldValues = FieldValues> = Omit<
+  TextFieldProps,
+  "onChange" | "name"
+> & {
   label?: string;
   type?: string;
   placeholder: string;
@@ -16,13 +25,16 @@ type ITextInputProps = Omit<TextFieldProps, "onChange"> & {
   ) => void;
 
   // RHF integration
-  name?: string;
-  control?: Control<any>;
+  name?: Path<TFieldValues>;
+  control?: Control<TFieldValues, any, any>;
   errorMessage?: string;
-  rules?: any;
+  rules?: Omit<
+    RegisterOptions<TFieldValues, Path<TFieldValues>>,
+    "valueAsNumber" | "valueAsDate" | "setValueAs" | "disabled"
+  >;
 };
 
-const TextInput: React.FC<ITextInputProps> = ({
+const TextInput = <TFieldValues extends FieldValues = FieldValues>({
   label,
   type = "text",
   onChange,
@@ -33,10 +45,10 @@ const TextInput: React.FC<ITextInputProps> = ({
   errorMessage,
   rules,
   ...props
-}) => {
+}: ITextInputProps<TFieldValues>) => {
   const renderInput = (
     value: string,
-    onChange: (e: React.ChangeEvent<HTMLInputElement>) => void,
+    onChangeHandler: (e: React.ChangeEvent<HTMLInputElement>) => void,
     error?: boolean,
     helperText?: string,
   ) => (
@@ -44,7 +56,7 @@ const TextInput: React.FC<ITextInputProps> = ({
       <TextField
         type={type}
         value={value || ""}
-        onChange={onChange}
+        onChange={onChangeHandler}
         placeholder={placeholder}
         className="text-sm! "
         error={error}

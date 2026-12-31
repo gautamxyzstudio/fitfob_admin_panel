@@ -11,12 +11,14 @@ import {
   formatFileSize,
   formatTimeRange,
   formatTo12Hour,
+  formatTo24Hour,
   getClubPhotoUrl,
   getDocumentDetails,
   getMediaUrl,
   getTimeShort,
   parseSchedulingData,
   type ScheduleItem,
+  type ScheduleSlotItem,
 } from "../../utility/utili";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useUIStore } from "../../store/ui.store";
@@ -43,6 +45,8 @@ import {
   Copy,
   ExternalLink,
   Eye,
+  Plus,
+  Trash2,
   X,
 } from "lucide-react";
 import { formatLocalDate } from "../../utility/dayjs";
@@ -288,28 +292,45 @@ const TimePickerInput = ({
   );
 };
 
-const buildWeekdaySchedulingPayload = (
-  items: ScheduleItem[],
-  isEveryday: boolean,
-) => {
+const formatSlotsSummary = (slots: ScheduleSlotItem[]): string =>
+  slots
+    .map((s) =>
+      s.shift?.trim()
+        ? `${s.shift.trim().charAt(0).toUpperCase() + s.shift.trim().slice(1)}: ${s.timeStr}`
+        : s.timeStr,
+    )
+    .join(", ");
+
+const buildWeekdaySchedulingPayload = (items: ScheduleItem[]) => {
   const scheduling: Record<string, any> = {};
   items.forEach((item) => {
     const key = item.day.toLowerCase();
+    if (!item.isOpen) {
+      scheduling[key] = "closed";
+      return;
+    }
+
+    if (Array.isArray(item.slots) && item.slots.length > 0) {
+      const normalizedSlots = item.slots.map((slot) => ({
+        ...(slot.shift?.trim()
+          ? { shift: slot.shift.trim().toLowerCase() }
+          : {}),
+        openingTime: formatTo24Hour(slot.openingTime) || "06:00",
+        closingTime: formatTo24Hour(slot.closingTime) || "22:00",
+      }));
+      scheduling[key] = {
+        openingTime: normalizedSlots[0].openingTime,
+        closingTime: normalizedSlots[normalizedSlots.length - 1].closingTime,
+        slots: normalizedSlots,
+      };
+      return;
+    }
+
     scheduling[key] = {
-      isOpen: item.isOpen,
-      openingTime: item.isOpen ? item.openingTime || "06:00 AM" : "",
-      closingTime: item.isOpen ? item.closingTime || "10:00 PM" : "",
-      timeStr: item.isOpen ? item.timeStr : "Closed",
+      openingTime: formatTo24Hour(item.openingTime) || "06:00",
+      closingTime: formatTo24Hour(item.closingTime) || "22:00",
     };
   });
-  if (isEveryday) {
-    const firstOpen = items.find((i) => i.isOpen) || items[0];
-    scheduling.everyday = {
-      isOpen: true,
-      openingTime: firstOpen?.openingTime || "06:00 AM",
-      closingTime: firstOpen?.closingTime || "10:00 PM",
-    };
-  }
   return scheduling;
 };
 
@@ -559,7 +580,7 @@ const EditClubRequest = () => {
     try {
       const currentScheduling =
         scheduleItems.length > 0
-          ? buildWeekdaySchedulingPayload(scheduleItems, isEverydaySchedule)
+          ? buildWeekdaySchedulingPayload(scheduleItems)
           : selectedOwner?.weekdayScheduling;
 
       const openDays = scheduleItems.filter((s) => s.isOpen);
@@ -574,8 +595,10 @@ const EditClubRequest = () => {
           services: data.services,
           facilities: data.facilities,
           weekdayScheduling: currentScheduling,
-          openingTime: firstOpen?.openingTime || selectedOwner?.openingTime,
-          closingTime: firstOpen?.closingTime || selectedOwner?.closingTime,
+          openingTime:
+            formatTo24Hour(firstOpen?.openingTime) || selectedOwner?.openingTime,
+          closingTime:
+            formatTo24Hour(firstOpen?.closingTime) || selectedOwner?.closingTime,
           weekday: isEverydaySchedule
             ? "Everyday"
             : openDays.length > 0
@@ -1286,7 +1309,7 @@ const EditClubRequest = () => {
           "& .MuiPaper-root": {
             padding: "24px",
             borderRadius: "20px",
-            maxWidth: "640px",
+            maxWidth: "740px",
             boxShadow: "0 10px 40px rgba(0,0,0,0.12)",
           },
         }}
@@ -1302,7 +1325,7 @@ const EditClubRequest = () => {
                   Edit Club Timings & Schedule
                 </h3>
                 <p className="text-xs text-secondary-text">
-                  Update daily operating hours or set everyday timings
+                  Update daily operating hours, multi-shift slots, or everyday timings
                 </p>
               </div>
             </div>
@@ -1329,13 +1352,18 @@ const EditClubRequest = () => {
                       draftSchedule.find((d) => d.isOpen) || draftSchedule[0];
                     const openTime = firstOpen?.openingTime || "06:00 AM";
                     const closeTime = firstOpen?.closingTime || "10:00 PM";
-                    const timeStr = formatTimeRange(openTime, closeTime);
+                    const baseSlots = firstOpen?.slots || [];
+                    const timeStr =
+                      baseSlots.length > 0
+                        ? formatSlotsSummary(baseSlots)
+                        : formatTimeRange(openTime, closeTime);
                     setDraftSchedule((prev) =>
                       prev.map((d) => ({
                         ...d,
                         isOpen: true,
                         openingTime: openTime,
                         closingTime: closeTime,
+                        slots: baseSlots.map((s) => ({ ...s })),
                         timeStr,
                       })),
                     );
@@ -1355,8 +1383,11 @@ const EditClubRequest = () => {
                 if (!mon) return;
                 const openTime = mon.openingTime || "06:00 AM";
                 const closeTime = mon.closingTime || "10:00 PM";
+                const monSlots = mon.slots || [];
                 const timeStr = mon.isOpen
-                  ? formatTimeRange(openTime, closeTime)
+                  ? monSlots.length > 0
+                    ? formatSlotsSummary(monSlots)
+                    : formatTimeRange(openTime, closeTime)
                   : "Closed";
                 setDraftSchedule((prev) =>
                   prev.map((d) =>
@@ -1365,8 +1396,11 @@ const EditClubRequest = () => {
                       : {
                         ...d,
                         isOpen: mon.isOpen,
-                        openingTime: openTime,
-                        closingTime: closeTime,
+                        openingTime: mon.isOpen ? openTime : "",
+                        closingTime: mon.isOpen ? closeTime : "",
+                        slots: mon.isOpen
+                          ? monSlots.map((s) => ({ ...s }))
+                          : [],
                         timeStr,
                       },
                   ),
@@ -1380,52 +1414,119 @@ const EditClubRequest = () => {
           </div>
 
           {/* Days list */}
-          <div className="flex flex-col gap-y-2 max-h-[50vh] overflow-y-auto pr-1">
+          <div className="flex flex-col gap-y-2.5 max-h-[52vh] overflow-y-auto pr-1">
             {draftSchedule.map((item, idx) => {
+              const hasSlots =
+                item.isOpen && Array.isArray(item.slots) && item.slots.length > 0;
+
               return (
                 <div
                   key={item.day}
-                  className={`flex flex-col sm:flex-row sm:items-center justify-between p-2.5 rounded-xl border transition-all gap-2 ${item.isOpen
+                  className={`flex flex-col p-3 rounded-xl border transition-all gap-2.5 ${item.isOpen
                       ? "bg-white border-divider shadow-xs"
                       : "bg-gray-50/70 border-dashed border-gray-300 opacity-75"
                     }`}
                 >
-                  <div className="flex items-center gap-3 w-36">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDraftSchedule((prev) =>
-                          prev.map((d, i) => {
-                            if (i !== idx) return d;
-                            const newIsOpen = !d.isOpen;
-                            const openTime = d.openingTime || "06:00 AM";
-                            const closeTime = d.closingTime || "10:00 PM";
-                            return {
-                              ...d,
-                              isOpen: newIsOpen,
-                              openingTime: newIsOpen ? openTime : "",
-                              closingTime: newIsOpen ? closeTime : "",
-                              timeStr: newIsOpen
-                                ? formatTimeRange(openTime, closeTime)
-                                : "Closed",
-                            };
-                          }),
-                        );
-                      }}
-                      className={`text-[11px] font-bold px-2 py-0.5 rounded cursor-pointer transition ${item.isOpen
-                          ? "bg-lightGreen text-green hover:opacity-80"
-                          : "bg-lightRed text-red hover:opacity-80"
-                        }`}
-                    >
-                      {item.isOpen ? "OPEN" : "CLOSED"}
-                    </button>
-                    <span className="text-sm font-semibold text-black capitalize">
-                      {item.label}
-                    </span>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDraftSchedule((prev) =>
+                            prev.map((d, i) => {
+                              if (i !== idx) return d;
+                              const newIsOpen = !d.isOpen;
+                              const openTime = d.openingTime || "06:00 AM";
+                              const closeTime = d.closingTime || "10:00 PM";
+                              return {
+                                ...d,
+                                isOpen: newIsOpen,
+                                openingTime: newIsOpen ? openTime : "",
+                                closingTime: newIsOpen ? closeTime : "",
+                                slots: newIsOpen ? d.slots || [] : [],
+                                timeStr: newIsOpen
+                                  ? d.slots && d.slots.length > 0
+                                    ? formatSlotsSummary(d.slots)
+                                    : formatTimeRange(openTime, closeTime)
+                                  : "Closed",
+                              };
+                            }),
+                          );
+                        }}
+                        className={`text-[11px] font-bold px-2 py-0.5 rounded cursor-pointer transition ${item.isOpen
+                            ? "bg-lightGreen text-green hover:opacity-80"
+                            : "bg-lightRed text-red hover:opacity-80"
+                          }`}
+                      >
+                        {item.isOpen ? "OPEN" : "CLOSED"}
+                      </button>
+                      <span className="text-sm font-semibold text-black capitalize">
+                        {item.label}
+                      </span>
+                    </div>
+
+                    {item.isOpen ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDraftSchedule((prev) =>
+                            prev.map((d, i) => {
+                              if (i !== idx) return d;
+                              const existingSlots = d.slots || [];
+                              let nextSlots: ScheduleSlotItem[];
+                              if (existingSlots.length === 0) {
+                                const firstOpen = d.openingTime || "06:00 AM";
+                                const lastClose = d.closingTime || "10:00 PM";
+                                nextSlots = [
+                                  {
+                                    shift: "morning",
+                                    openingTime: firstOpen,
+                                    closingTime: "11:00 AM",
+                                    timeStr: formatTimeRange(firstOpen, "11:00 AM"),
+                                  },
+                                  {
+                                    shift: "evening",
+                                    openingTime: "04:00 PM",
+                                    closingTime: lastClose,
+                                    timeStr: formatTimeRange("04:00 PM", lastClose),
+                                  },
+                                ];
+                              } else {
+                                nextSlots = [
+                                  ...existingSlots,
+                                  {
+                                    shift: "",
+                                    openingTime: "12:00 PM",
+                                    closingTime: "03:00 PM",
+                                    timeStr: formatTimeRange("12:00 PM", "03:00 PM"),
+                                  },
+                                ];
+                              }
+                              return {
+                                ...d,
+                                slots: nextSlots,
+                                openingTime: nextSlots[0].openingTime,
+                                closingTime:
+                                  nextSlots[nextSlots.length - 1].closingTime,
+                                timeStr: formatSlotsSummary(nextSlots),
+                              };
+                            }),
+                          );
+                        }}
+                        className="text-[11px] text-primary font-semibold flex items-center gap-1 bg-primary/10 hover:bg-primary/20 px-2.5 py-1 rounded-md transition cursor-pointer"
+                      >
+                        <Plus size={12} />
+                        <span>{hasSlots ? "Add Shift" : "Split Shifts"}</span>
+                      </button>
+                    ) : (
+                      <span className="text-xs text-secondary-text italic px-2">
+                        Closed all day
+                      </span>
+                    )}
                   </div>
 
-                  {item.isOpen ? (
-                    <div className="flex items-center gap-2">
+                  {item.isOpen && !hasSlots && (
+                    <div className="flex flex-wrap items-center gap-2 pl-1">
                       <TimePickerInput
                         label="Opens"
                         value={item.openingTime || "06:00 AM"}
@@ -1468,9 +1569,154 @@ const EditClubRequest = () => {
                         }}
                       />
                     </div>
-                  ) : (
-                    <div className="text-xs text-secondary-text italic px-2">
-                      Closed all day
+                  )}
+
+                  {item.isOpen && hasSlots && (
+                    <div className="flex flex-col gap-2 pl-1">
+                      {item.slots!.map((slot, slotIdx) => (
+                        <div
+                          key={slotIdx}
+                          className="flex flex-wrap items-center justify-between gap-2 bg-[#F9FAFB] border border-[#E5E7EB] rounded-lg p-2"
+                        >
+                          <input
+                            type="text"
+                            value={slot.shift || ""}
+                            placeholder={`Shift ${slotIdx + 1} (e.g. morning)`}
+                            onChange={(e) => {
+                              const newShift = e.target.value;
+                              setDraftSchedule((prev) =>
+                                prev.map((d, i) => {
+                                  if (i !== idx || !d.slots) return d;
+                                  const nextSlots = d.slots.map((s, si) =>
+                                    si === slotIdx ? { ...s, shift: newShift } : s,
+                                  );
+                                  return {
+                                    ...d,
+                                    slots: nextSlots,
+                                    timeStr: formatSlotsSummary(nextSlots),
+                                  };
+                                }),
+                              );
+                            }}
+                            className="w-36 px-2.5 py-1 text-xs font-medium text-black bg-white border border-divider rounded-lg focus:outline-none focus:border-primary capitalize"
+                          />
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <TimePickerInput
+                              label="Opens"
+                              value={slot.openingTime || "06:00 AM"}
+                              fallbackHour="06"
+                              fallbackPeriod="AM"
+                              onChange={(formatted) => {
+                                setDraftSchedule((prev) =>
+                                  prev.map((d, i) => {
+                                    if (i !== idx || !d.slots) return d;
+                                    const nextSlots = d.slots.map((s, si) =>
+                                      si === slotIdx
+                                        ? {
+                                            ...s,
+                                            openingTime: formatted,
+                                            timeStr: formatTimeRange(
+                                              formatted,
+                                              s.closingTime,
+                                            ),
+                                          }
+                                        : s,
+                                    );
+                                    return {
+                                      ...d,
+                                      slots: nextSlots,
+                                      openingTime: nextSlots[0].openingTime,
+                                      closingTime:
+                                        nextSlots[nextSlots.length - 1]
+                                          .closingTime,
+                                      timeStr: formatSlotsSummary(nextSlots),
+                                    };
+                                  }),
+                                );
+                              }}
+                            />
+                            <span className="text-xs text-secondary-text font-bold">
+                              -
+                            </span>
+                            <TimePickerInput
+                              label="Closes"
+                              value={slot.closingTime || "10:00 PM"}
+                              fallbackHour="10"
+                              fallbackPeriod="PM"
+                              onChange={(formatted) => {
+                                setDraftSchedule((prev) =>
+                                  prev.map((d, i) => {
+                                    if (i !== idx || !d.slots) return d;
+                                    const nextSlots = d.slots.map((s, si) =>
+                                      si === slotIdx
+                                        ? {
+                                            ...s,
+                                            closingTime: formatted,
+                                            timeStr: formatTimeRange(
+                                              s.openingTime,
+                                              formatted,
+                                            ),
+                                          }
+                                        : s,
+                                    );
+                                    return {
+                                      ...d,
+                                      slots: nextSlots,
+                                      openingTime: nextSlots[0].openingTime,
+                                      closingTime:
+                                        nextSlots[nextSlots.length - 1]
+                                          .closingTime,
+                                      timeStr: formatSlotsSummary(nextSlots),
+                                    };
+                                  }),
+                                );
+                              }}
+                            />
+
+                            <button
+                              type="button"
+                              title="Remove shift"
+                              onClick={() => {
+                                setDraftSchedule((prev) =>
+                                  prev.map((d, i) => {
+                                    if (i !== idx || !d.slots) return d;
+                                    const remaining = d.slots.filter(
+                                      (_, si) => si !== slotIdx,
+                                    );
+                                    if (remaining.length <= 1) {
+                                      const single = remaining[0];
+                                      const open =
+                                        single?.openingTime || "06:00 AM";
+                                      const close =
+                                        single?.closingTime || "10:00 PM";
+                                      return {
+                                        ...d,
+                                        slots: [],
+                                        openingTime: open,
+                                        closingTime: close,
+                                        timeStr: formatTimeRange(open, close),
+                                      };
+                                    }
+                                    return {
+                                      ...d,
+                                      slots: remaining,
+                                      openingTime: remaining[0].openingTime,
+                                      closingTime:
+                                        remaining[remaining.length - 1]
+                                          .closingTime,
+                                      timeStr: formatSlotsSummary(remaining),
+                                    };
+                                  }),
+                                );
+                              }}
+                              className="p-1.5 rounded-lg text-gray-400 hover:text-primary hover:bg-red-50 transition cursor-pointer"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
                     </div>
                   )}
                 </div>

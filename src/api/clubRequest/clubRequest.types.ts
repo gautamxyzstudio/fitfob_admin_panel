@@ -40,7 +40,7 @@ export interface ClubResponse {
   weekdayScheduling?: SchedulingMap | string | null;
   weekendScheduling?: SchedulingMap | string | null;
   scheduling?: SchedulingMap | string | null;
-  everyday?: ScheduleDayTiming | string | null;
+  everyday?: ScheduleDayValue;
 
   facilities?: string[];
   services?: string[];
@@ -62,13 +62,29 @@ export interface ClubResponse {
   [key: string]: any;
 }
 
+export interface ScheduleSlot {
+  shift?: string;
+  openingTime: string;
+  closingTime: string;
+}
+
 export interface ScheduleDayTiming {
   openingTime?: string;
   closingTime?: string;
+  slots?: ScheduleSlot[];
+  isOpen?: boolean;
+  isClosed?: boolean;
 }
 
+export type ScheduleDayValue =
+  | ScheduleDayTiming
+  | "closed"
+  | string
+  | null
+  | undefined;
+
 export type SchedulingMap = {
-  [day: string]: ScheduleDayTiming | undefined;
+  [day: string]: ScheduleDayValue;
 };
 
 export interface User {

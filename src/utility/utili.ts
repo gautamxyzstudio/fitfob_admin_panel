@@ -40,17 +40,37 @@ export const getTimeShort = (givenDate: string): string => {
 export const formatTo12Hour = (time?: string | null): string => {
   if (!time) return "";
   const trimmed = time.trim();
-  if (/am|pm/i.test(trimmed)) {
-    return trimmed;
-  }
-  const parsed = dayjs(trimmed, [
+  const formats = [
     "HH:mm:ss",
     "HH:mm",
     "H:mm:ss",
     "H:mm",
-  ]);
+    "hh:mm A",
+    "h:mm A",
+    "hh:mmA",
+    "h:mmA",
+  ];
+  const parsed = dayjs(trimmed, formats);
   if (!parsed.isValid()) return trimmed;
   return parsed.format("hh:mm A");
+};
+
+export const formatTo24Hour = (time?: string | null): string => {
+  if (!time) return "";
+  const trimmed = time.trim();
+  const formats = [
+    "HH:mm:ss",
+    "HH:mm",
+    "H:mm:ss",
+    "H:mm",
+    "hh:mm A",
+    "h:mm A",
+    "hh:mmA",
+    "h:mmA",
+  ];
+  const parsed = dayjs(trimmed, formats);
+  if (!parsed.isValid()) return trimmed;
+  return parsed.format("HH:mm");
 };
 
 const getProp = (obj: any, ...keys: string[]): string => {
@@ -125,6 +145,13 @@ export const formatTimeRange = (
   return open || close;
 };
 
+export interface ScheduleSlotItem {
+  shift?: string;
+  openingTime: string;
+  closingTime: string;
+  timeStr: string;
+}
+
 export interface ScheduleItem {
   day: string;
   label: string;
@@ -132,6 +159,7 @@ export interface ScheduleItem {
   isOpen: boolean;
   openingTime?: string;
   closingTime?: string;
+  slots?: ScheduleSlotItem[];
   timeStr: string;
 }
 
@@ -385,18 +413,105 @@ export const parseSchedulingData = (owner: any): ParsedScheduling => {
 
   const everydayKey = Object.keys(lowerMap).find((k) => isEverydayKey(k));
 
+  const parseDayEntry = (item: any) => {
+    const isClosedVal =
+      !item ||
+      (typeof item === "string" && item.toLowerCase().includes("close")) ||
+      item.isClosed === true ||
+      item.isOpen === false;
+
+    if (isClosedVal) {
+      return {
+        isOpen: false,
+        openingTime: "",
+        closingTime: "",
+        slots: [] as ScheduleSlotItem[],
+        timeStr: "Closed",
+      };
+    }
+
+    if (Array.isArray(item.slots) && item.slots.length > 0) {
+      const parsedSlots: ScheduleSlotItem[] = item.slots
+        .map((slot: any) => {
+          if (!slot || typeof slot !== "object") return null;
+          const sOpen = getOpenTime(slot);
+          const sClose = getCloseTime(slot);
+          if (!sOpen && !sClose) return null;
+          const range = formatTimeRange(sOpen, sClose);
+          const shift =
+            typeof slot.shift === "string" && slot.shift.trim()
+              ? slot.shift.trim()
+              : undefined;
+          return {
+            ...(shift ? { shift } : {}),
+            openingTime: sOpen,
+            closingTime: sClose,
+            timeStr: range,
+          };
+        })
+        .filter(Boolean) as ScheduleSlotItem[];
+
+      if (parsedSlots.length > 0) {
+        const overallOpen = getOpenTime(item) || parsedSlots[0].openingTime;
+        const overallClose =
+          getCloseTime(item) || parsedSlots[parsedSlots.length - 1].closingTime;
+        const timeStr = parsedSlots
+          .map((s) =>
+            s.shift
+              ? `${s.shift.charAt(0).toUpperCase() + s.shift.slice(1)}: ${s.timeStr}`
+              : s.timeStr,
+          )
+          .join(", ");
+
+        return {
+          isOpen: true,
+          openingTime: overallOpen,
+          closingTime: overallClose,
+          slots: parsedSlots,
+          timeStr,
+        };
+      }
+    }
+
+    const openTime = getOpenTime(item);
+    const closeTime = getCloseTime(item);
+    if (openTime || closeTime) {
+      return {
+        isOpen: true,
+        openingTime: openTime,
+        closingTime: closeTime,
+        slots: [] as ScheduleSlotItem[],
+        timeStr: formatTimeRange(openTime, closeTime),
+      };
+    }
+
+    return {
+      isOpen: false,
+      openingTime: "",
+      closingTime: "",
+      slots: [] as ScheduleSlotItem[],
+      timeStr: "Closed",
+    };
+  };
+
+  const hasExplicitOpenDay = standardPresent.some((d) => {
+    const entry = parseDayEntry(lowerMap[d.key]);
+    return entry.isOpen;
+  });
+
   const isEverydaySchedule =
-    Boolean(everydayKey) ||
-    Boolean(directEveryday) ||
-    Boolean(weekdaySched?.everyday) ||
-    Boolean(lowerMap["everyday"]) ||
-    (keys.length === 1 && !standardDays.some((d) => d.key === keys[0])) ||
-    rootWeekday.includes("every") ||
-    rootWeekday.includes("all") ||
-    rootWeekday.includes("daily") ||
-    // If all standard days were set to "closed" BUT root has openingTime & closingTime,
-    // it means owner chose Everyday timing and backend set day keys to closed or default!
-    (allExplicitClosed && Boolean(rootOpen || rootClose));
+    !hasExplicitOpenDay &&
+    (Boolean(everydayKey) ||
+      Boolean(directEveryday) ||
+      Boolean(weekdaySched?.everyday) ||
+      Boolean(lowerMap["everyday"]) ||
+      (keys.length === 1 && !standardDays.some((d) => d.key === keys[0])) ||
+      rootWeekday.includes("every") ||
+      rootWeekday.includes("all") ||
+      rootWeekday.includes("daily") ||
+      // If all standard days were set to "closed" BUT root has openingTime & closingTime,
+      // it means owner chose Everyday timing and backend set day keys to closed or default!
+      (allExplicitClosed && Boolean(rootOpen || rootClose)));
 
   if (isEverydaySchedule) {
     const everydayItem =
@@ -406,21 +521,15 @@ export const parseSchedulingData = (owner: any): ParsedScheduling => {
       (keys.length === 1 ? lowerMap[keys[0]] : null) ||
       {};
 
-    const openTime =
-      getOpenTime(everydayItem) ||
-      getOpenTime(directEveryday) ||
-      getOpenTime(weekdaySched?.everyday) ||
-      getOpenTime(weekdaySched) ||
-      rootOpen;
+    const parsedEveryday = parseDayEntry(everydayItem);
+    const openTime = parsedEveryday.openingTime || rootOpen;
+    const closeTime = parsedEveryday.closingTime || rootClose;
+    const slots = parsedEveryday.slots;
 
-    const closeTime =
-      getCloseTime(everydayItem) ||
-      getCloseTime(directEveryday) ||
-      getCloseTime(weekdaySched?.everyday) ||
-      getCloseTime(weekdaySched) ||
-      rootClose;
-
-    const timeStr = formatTimeRange(openTime, closeTime) || "Open";
+    const timeStr =
+      slots.length > 0
+        ? parsedEveryday.timeStr
+        : formatTimeRange(openTime, closeTime) || "Open";
 
     const scheduleItems: ScheduleItem[] = standardDays.map((d) => ({
       day: d.key,
@@ -429,6 +538,7 @@ export const parseSchedulingData = (owner: any): ParsedScheduling => {
       isOpen: true,
       openingTime: openTime,
       closingTime: closeTime,
+      slots: slots.map((s) => ({ ...s })),
       timeStr,
     }));
 
@@ -448,28 +558,16 @@ export const parseSchedulingData = (owner: any): ParsedScheduling => {
         lowerMap[d.key] ||
         lowerMap[d.key.replace(/[\s_-]/g, "")] ||
         lowerMap[d.key.slice(0, 3)];
-      const openTime = getOpenTime(item);
-      const closeTime = getCloseTime(item);
-      const isClosedVal =
-        typeof item === "string" && item.toLowerCase().includes("close");
-      const isOpen = Boolean(
-        item &&
-        !isClosedVal &&
-        (openTime || closeTime) &&
-        !item.isClosed &&
-        item.isOpen !== false,
-      );
-      const timeStr = isOpen
-        ? formatTimeRange(openTime, closeTime)
-        : "Closed";
+      const parsedDay = parseDayEntry(item);
       return {
         day: d.key,
         label: d.label,
         isWeekend: d.key === "saturday" || d.key === "sunday",
-        isOpen,
-        openingTime: openTime,
-        closingTime: closeTime,
-        timeStr,
+        isOpen: parsedDay.isOpen,
+        openingTime: parsedDay.openingTime,
+        closingTime: parsedDay.closingTime,
+        slots: parsedDay.slots,
+        timeStr: parsedDay.timeStr,
       };
     });
 
@@ -482,6 +580,8 @@ export const parseSchedulingData = (owner: any): ParsedScheduling => {
       timingsSummary = "Varies by day";
     }
 
+    const sundayItem = scheduleItems.find((s) => s.day === "sunday");
+
     return {
       timingsSummary,
       weekdaySummary:
@@ -489,14 +589,9 @@ export const parseSchedulingData = (owner: any): ParsedScheduling => {
         (openDays.length > 0 ? "Monday - Saturday" : "-"),
       weekendSummary:
         findFieldDeep(owner, "weekend") ||
-        (lowerMap["sunday"]
-          ? formatTimeRange(
-            getOpenTime(lowerMap["sunday"]),
-            getCloseTime(lowerMap["sunday"]),
-          )
-          : "Closed"),
+        (sundayItem?.isOpen ? sundayItem.timeStr : "Closed"),
       scheduleItems,
-      isEveryday: false,
+      isEveryday: openDays.length === 7 && openTimes.length === 1,
     };
   }
 
